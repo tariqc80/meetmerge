@@ -1,31 +1,16 @@
 "use client";
 
 import { Fragment, useMemo } from "react";
-import type { OverlapBlock, TimeBlock } from "@/types";
-import {
-  getDateRange,
-  groupDatesByWeek,
-  formatDateLabel,
-  formatHour,
-  GRID_HOURS,
-} from "@/lib/dates";
+import { cellKey } from "@/lib/grid";
+import type { GridCell, GridRow, GridSection, OverlapCell } from "@/lib/grid";
 
 interface OverlapGridProps {
-  startDate: string;
-  endDate: string;
-  blocks: OverlapBlock[];
+  sections: GridSection[];
+  rows: GridRow[];
+  cells: OverlapCell[];
   totalParticipants: number;
-  /** The current participant's blocks — shown with a subtle distinct background */
-  currentUserBlocks?: TimeBlock[];
-}
-
-function getBlockAt(blocks: OverlapBlock[], date: string, hour: number): OverlapBlock | undefined {
-  return blocks.find((b) => b.date === date && b.hour === hour);
-}
-
-function isCurrentUser(blocks: TimeBlock[] | undefined, date: string, hour: number): boolean {
-  if (!blocks) return false;
-  return blocks.some((b) => b.date === date && b.hour === hour);
+  /** The current participant's cells — shown with a subtle distinct background */
+  currentUserCells?: GridCell[];
 }
 
 /**
@@ -67,55 +52,67 @@ function intensityStyle(count: number, maxCount: number, isMine: boolean): React
 }
 
 export function OverlapGrid({
-  startDate,
-  endDate,
-  blocks,
+  sections,
+  rows,
+  cells,
   totalParticipants,
-  currentUserBlocks,
+  currentUserCells,
 }: OverlapGridProps) {
-  const dates = useMemo(() => getDateRange(startDate, endDate), [startDate, endDate]);
-  const weeks = useMemo(() => groupDatesByWeek(dates), [dates]);
-  const maxCount = useMemo(() => Math.max(0, ...blocks.map((b) => b.count)), [blocks]);
+  const cellMap = useMemo(() => new Map(cells.map((c) => [cellKey(c.column, c.hour), c])), [cells]);
+  const mine = useMemo(
+    () => new Set((currentUserCells ?? []).map((c) => cellKey(c.column, c.hour))),
+    [currentUserCells],
+  );
+  const maxCount = useMemo(() => Math.max(0, ...cells.map((c) => c.count)), [cells]);
+  const hasSublabels = rows.some((r) => r.sublabel);
 
   return (
     <div className="space-y-8">
-      {weeks.map((weekDates, weekIdx) => (
-        <div key={weekIdx} className="overflow-x-auto">
+      {sections.map((section, sectionIdx) => (
+        <div key={sectionIdx} className="overflow-x-auto">
           <div
             className="grid gap-px bg-gray-200 dark:bg-gray-700 rounded-lg overflow-hidden"
-            style={{ gridTemplateColumns: `80px repeat(${weekDates.length}, 1fr)` }}
+            style={{
+              gridTemplateColumns: `${hasSublabels ? 96 : 80}px repeat(${section.columns.length}, 1fr)`,
+            }}
           >
             {/* Header row */}
             <div className="bg-white dark:bg-gray-900 p-2 text-xs font-medium text-gray-500" />
-            {weekDates.map((date) => (
+            {section.columns.map((col) => (
               <div
-                key={date}
+                key={col.key}
                 className="bg-white dark:bg-gray-900 p-1 text-center text-xs font-semibold text-gray-700 dark:text-gray-300"
               >
-                {formatDateLabel(date)}
+                {col.label}
               </div>
             ))}
 
             {/* Time rows */}
-            {GRID_HOURS.map((hour) => (
-              <Fragment key={`row-${hour}`}>
-                <div className="bg-white dark:bg-gray-900 p-2 text-xs text-gray-500 text-right pr-3">
-                  {formatHour(hour)}
+            {rows.map((row) => (
+              <Fragment key={`row-${row.hour}`}>
+                <div className="bg-white dark:bg-gray-900 px-2 text-xs text-gray-500 text-right pr-3 flex flex-col justify-center leading-tight">
+                  <span>{row.label}</span>
+                  {row.sublabel && (
+                    <span className="text-[10px] text-gray-400 dark:text-gray-500">
+                      {row.sublabel}
+                    </span>
+                  )}
                 </div>
-                {weekDates.map((date) => {
-                  const block = getBlockAt(blocks, date, hour);
-                  const count = block?.count ?? 0;
-                  const isMine = isCurrentUser(currentUserBlocks, date, hour);
+                {section.columns.map((col) => {
+                  const key = cellKey(col.key, row.hour);
+                  const cell = cellMap.get(key);
+                  const count = cell?.count ?? 0;
+                  const isMine = mine.has(key);
                   const style = intensityStyle(count, maxCount, isMine);
 
                   return (
                     <div
-                      key={`${date}-${hour}`}
+                      key={key}
                       className={`h-8 flex items-center justify-center text-xs font-medium bg-white dark:bg-gray-900 ${count > 1 ? "text-gray-700 dark:text-gray-200" : count > 0 ? "text-gray-400 dark:text-gray-500" : ""}`}
                       style={style}
                       title={
-                        block
-                          ? `${block.participantNames.join(", ")} (${count}/${totalParticipants})`
+                        cell
+                          ? `${cell.participantNames.join(", ")} (${count}/${totalParticipants})`
                           : isMine
                             ? "Your availability"
                             : ""

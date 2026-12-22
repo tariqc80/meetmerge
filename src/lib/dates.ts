@@ -1,4 +1,4 @@
-/** Hours shown in the grid (6 AM to 10 PM) */
+/** Hours shown in the grid (6 AM to 10 PM). For recurring groups these are in the group's timezone. */
 export const GRID_HOURS = Array.from({ length: 17 }, (_, i) => i + 6);
 
 /**
@@ -48,6 +48,19 @@ export function formatHour(hour: number): string {
   if (hour === 12) return "12 PM";
   return `${hour - 12} PM`;
 }
+
+/** Format minutes past midnight as a time, e.g. 990 -> "4:30 PM", 540 -> "9 AM" */
+export function formatMinutesOfDay(totalMinutes: number): string {
+  const hour = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  const base = formatHour(hour);
+  if (minutes === 0) return base;
+  const [h, suffix] = base.split(" ");
+  return `${h}:${String(minutes).padStart(2, "0")} ${suffix}`;
+}
+
+/** Weekday labels, indexed by day (0 = Sunday) */
+export const WEEKDAY_LABELS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 /**
  * Group dates by week (Sun–Sat).

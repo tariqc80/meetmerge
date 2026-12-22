@@ -5,7 +5,10 @@ import { useParams } from "next/navigation";
 import { v4 as uuidv4 } from "uuid";
 import { WeekGrid } from "@/components/WeekGrid";
 import { SubmissionCounter } from "@/components/SubmissionCounter";
+import { WeekOfMonthPicker } from "@/components/WeekOfMonthPicker";
+import { RecurringInfo } from "@/components/RecurringInfo";
 import { addParticipant, updateParticipant } from "@/lib/storage";
+import type { AvailabilityUpdate } from "@/lib/storage";
 import { useGroup } from "@/lib/useGroup";
 import { getSession, saveSession } from "@/lib/session";
 import {
@@ -13,8 +16,43 @@ import {
   getBrowserTimezone,
   getTimezoneOptions,
   formatTimezone,
+  getOffsetDifferenceMinutes,
 } from "@/lib/timezone";
-import type { TimeBlock } from "@/types";
+import { getGroupTimezone, isRecurringGroup } from "@/lib/group";
+import {
+  buildDateSections,
+  buildHourRows,
+  buildLocalHourRows,
+  buildWeekdaySections,
+  cellKey,
+  cellsToTimeBlocks,
+  cellsToWeeklyBlocks,
+  timeBlocksToCells,
+  weeklyBlocksToCells,
+} from "@/lib/grid";
+import type { GridCell } from "@/lib/grid";
+import type { Group, Participant, WeekOfMonth } from "@/types";
+
+/** A participant's saved availability as grid cells, for either kind of group. */
+function participantCells(group: Group, participant: Participant): GridCell[] {
+  return isRecurringGroup(group)
+    ? weeklyBlocksToCells(participant.weeklyBlocks ?? [])
+    : timeBlocksToCells(participant.blocks);
+}
+
+/** Grid cells converted back to the fields saved for this kind of group. */
+function cellsToAvailability(
+  group: Group,
+  cells: GridCell[],
+  weeksOfMonth: WeekOfMonth[],
+): AvailabilityUpdate {
+  if (!isRecurringGroup(group)) return { blocks: cellsToTimeBlocks(cells) };
+  return {
+    blocks: [],
+    weeklyBlocks: cellsToWeeklyBlocks(cells),
+    ...(group.cadence === "monthly" ? { weeksOfMonth } : {}),
+  };
+}
 
 export default function AvailabilityPage() {
   const params = useParams<{ groupId: string }>();
@@ -40,41 +78,79 @@ export default function AvailabilityPage() {
     detectTimezoneByIP().then(setTimezone);
   }, []);
 
-  // Grid state — initialize with existing blocks if returning
-  const [selectedBlocks, setSelectedBlocks] = useState<TimeBlock[]>(
-    existingParticipant?.blocks ?? [],
+  // Grid state — initialize with existing availability if returning
+  const [selectedCells, setSelectedCells] = useState<GridCell[]>(
+    group && existingParticipant ? participantCells(group, existingParticipant) : [],
+  );
+  const [weeksOfMonth, setWeeksOfMonth] = useState<WeekOfMonth[]>(
+    existingParticipant?.weeksOfMonth ?? [],
   );
   const [submitting, setSubmitting] = useState(false);
   const [saved, setSaved] = useState(false);
 
-  // Sync existing blocks when group data loads for returning users
+  // Sync existing availability when group data loads for returning users
   const [synced, setSynced] = useState(false);
-  if (existingParticipant && !synced) {
-    setSelectedBlocks(existingParticipant.blocks);
+  if (group && existingParticipant && !synced) {
+    setSelectedCells(participantCells(group, existingParticipant));
+    setWeeksOfMonth(existingParticipant.weeksOfMonth ?? []);
     setSynced(true);
   }
 
-  const handleToggleBlock = useCallback((block: TimeBlock) => {
-    setSelectedBlocks((prev) => {
-      const exists = prev.some((b) => b.date === block.date && b.hour === block.hour);
+  // Grid layout: dated weeks for one-time groups; a single Sun–Sat week for recurring
+  // groups, with rows in the group's timezone labeled in the participant's local time.
+  const participantTimezone = existingParticipant?.timezone || timezone;
+  const groupTimezone = group ? getGroupTimezone(group) : participantTimezone;
+  const offsetMinutes = useMemo(
+    () => getOffsetDifferenceMinutes(groupTimezone, participantTimezone),
+    [groupTimezone, participantTimezone],
+  );
+  const recurring = group && isRecurringGroup(group) ? group : null;
+  const oneTimeRange = group && !isRecurringGroup(group) ? group : null;
+  const sections = useMemo(
+    () =>
+      oneTimeRange
+        ? buildDateSections(oneTimeRange.startDate, oneTimeRange.endDate)
+        : buildWeekdaySections(),
+    [oneTimeRange],
+  );
+  const rows = useMemo(
+    () => (recurring ? buildLocalHourRows(offsetMinutes) : buildHourRows()),
+    [recurring, offsetMinutes],
+  );
+  const isMonthly = recurring?.cadence === "monthly";
+  const needsWeeks = isMonthly && weeksOfMonth.length === 0;
+
+  const handleToggleCell = useCallback((cell: GridCell) => {
+    setSelectedCells((prev) => {
+      const key = cellKey(cell.column, cell.hour);
+      const exists = prev.some((c) => cellKey(c.column, c.hour) === key);
       if (exists) {
-        return prev.filter((b) => !(b.date === block.date && b.hour === block.hour));
+        return prev.filter((c) => cellKey(c.column, c.hour) !== key);
       }
-      return [...prev, block];
+      return [...prev, cell];
     });
     setSaved(false);
   }, []);
 
-  const handleBulkUpdate = useCallback((toAdd: TimeBlock[], toRemove: TimeBlock[]) => {
-    setSelectedBlocks((prev) => {
-      let next = prev.filter((b) => !toRemove.some((r) => r.date === b.date && r.hour === b.hour));
-      for (const block of toAdd) {
-        if (!next.some((b) => b.date === block.date && b.hour === block.hour)) {
-          next = [...next, block];
+  const handleBulkUpdate = useCallback((toAdd: GridCell[], toRemove: GridCell[]) => {
+    setSelectedCells((prev) => {
+      const removeKeys = new Set(toRemove.map((c) => cellKey(c.column, c.hour)));
+      const next = prev.filter((c) => !removeKeys.has(cellKey(c.column, c.hour)));
+      const existing = new Set(next.map((c) => cellKey(c.column, c.hour)));
+      for (const cell of toAdd) {
+        const key = cellKey(cell.column, cell.hour);
+        if (!existing.has(key)) {
+          next.push(cell);
+          existing.add(key);
         }
       }
       return next;
     });
+    setSaved(false);
+  }, []);
+
+  const handleWeeksChange = useCallback((weeks: WeekOfMonth[]) => {
+    setWeeksOfMonth(weeks);
     setSaved(false);
   }, []);
 
@@ -88,7 +164,8 @@ export default function AvailabilityPage() {
       name: name.trim(),
       email: email.trim(),
       timezone,
-      blocks: selectedBlocks,
+      blocks: [],
+      ...cellsToAvailability(group, selectedCells, weeksOfMonth),
       submittedAt: new Date().toISOString(),
     });
     saveSession(group.id, {
@@ -103,7 +180,11 @@ export default function AvailabilityPage() {
   async function handleUpdate() {
     if (!group || !session) return;
     setSubmitting(true);
-    await updateParticipant(group.id, session.participantId, selectedBlocks);
+    await updateParticipant(
+      group.id,
+      session.participantId,
+      cellsToAvailability(group, selectedCells, weeksOfMonth),
+    );
     setSubmitting(false);
     setSaved(true);
   }
@@ -172,19 +253,35 @@ export default function AvailabilityPage() {
           Click to select hours, or click and drag to select a range.
         </p>
 
+        {recurring && (
+          <RecurringInfo
+            cadence={recurring.cadence}
+            groupTimezone={groupTimezone}
+            shifted={offsetMinutes !== 0}
+          />
+        )}
+
         <WeekGrid
-          startDate={group.startDate}
-          endDate={group.endDate}
-          selectedBlocks={selectedBlocks}
-          onToggleBlock={handleToggleBlock}
+          sections={sections}
+          rows={rows}
+          selectedCells={selectedCells}
+          onToggleCell={handleToggleCell}
           onBulkUpdate={handleBulkUpdate}
         />
+
+        {isMonthly && <WeekOfMonthPicker selected={weeksOfMonth} onChange={handleWeeksChange} />}
 
         <div className="flex items-center gap-4">
           <button
             type="button"
             onClick={handleSubmitNew}
-            disabled={!name.trim() || !email.trim() || selectedBlocks.length === 0 || submitting}
+            disabled={
+              !name.trim() ||
+              !email.trim() ||
+              selectedCells.length === 0 ||
+              needsWeeks ||
+              submitting
+            }
             className="rounded-lg bg-blue-500 px-6 py-3 text-sm font-semibold text-white hover:bg-blue-600 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
           >
             {submitting ? "Submitting..." : "Submit Availability"}
@@ -218,19 +315,29 @@ export default function AvailabilityPage() {
         Click to select hours, or click and drag to select a range.
       </p>
 
+      {recurring && (
+        <RecurringInfo
+          cadence={recurring.cadence}
+          groupTimezone={groupTimezone}
+          shifted={offsetMinutes !== 0}
+        />
+      )}
+
       <WeekGrid
-        startDate={group.startDate}
-        endDate={group.endDate}
-        selectedBlocks={selectedBlocks}
-        onToggleBlock={handleToggleBlock}
+        sections={sections}
+        rows={rows}
+        selectedCells={selectedCells}
+        onToggleCell={handleToggleCell}
         onBulkUpdate={handleBulkUpdate}
       />
+
+      {isMonthly && <WeekOfMonthPicker selected={weeksOfMonth} onChange={handleWeeksChange} />}
 
       <div className="flex items-center gap-4">
         <button
           type="button"
           onClick={handleUpdate}
-          disabled={submitting || saved}
+          disabled={submitting || saved || needsWeeks}
           className="rounded-lg bg-blue-500 px-6 py-3 text-sm font-semibold text-white hover:bg-blue-600 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
         >
           {saved ? "Saved" : submitting ? "Saving..." : "Save Changes"}

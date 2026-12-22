@@ -100,7 +100,7 @@ export function convertBlock(block: TimeBlock, fromTz: string, toTz: string): Ti
  * Get the UTC offset in minutes for a timezone at a given instant.
  * Positive = ahead of UTC (e.g. +60 for CET), negative = behind (e.g. -300 for EST).
  */
-function getTimezoneOffsetMinutes(date: Date, tz: string): number {
+export function getTimezoneOffsetMinutes(date: Date, tz: string): number {
   // Format the date in the target timezone and parse the components
   const parts = new Intl.DateTimeFormat("en-US", {
     timeZone: tz,
@@ -136,6 +136,34 @@ function getTimezoneOffsetMinutes(date: Date, tz: string): number {
 export function convertBlocks(blocks: TimeBlock[], fromTz: string, toTz: string): TimeBlock[] {
   if (fromTz === toTz) return blocks;
   return blocks.map((b) => convertBlock(b, fromTz, toTz));
+}
+
+/**
+ * Minutes to add to a wall-clock time in `fromTz` to get the same instant in `toTz`,
+ * using the offsets in effect at `at` (default: now). E.g. New York -> London is +300
+ * for most of the year. Used for recurring groups, which have no dates to convert with.
+ */
+export function getOffsetDifferenceMinutes(
+  fromTz: string,
+  toTz: string,
+  at: Date = new Date(),
+): number {
+  if (fromTz === toTz) return 0;
+  return getTimezoneOffsetMinutes(at, toTz) - getTimezoneOffsetMinutes(at, fromTz);
+}
+
+/** A whole hour shifted into another timezone: minutes past midnight, and the day it lands on. */
+export interface ShiftedHour {
+  minutes: number; // 0–1439, minutes past midnight in the target timezone
+  dayShift: number; // -1 = previous day, 0 = same day, 1 = next day
+}
+
+/** Shift an hour (0–23) by `diffMinutes`, wrapping across midnight. */
+export function shiftHour(hour: number, diffMinutes: number): ShiftedHour {
+  const total = hour * 60 + diffMinutes;
+  const dayShift = Math.floor(total / 1440);
+  const minutes = total - dayShift * 1440;
+  return { minutes, dayShift };
 }
 
 const COMMON_TIMEZONES = [

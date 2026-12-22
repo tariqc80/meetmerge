@@ -3,8 +3,9 @@
 ## Project Overview
 
 MeetMerge is a Next.js webapp for coordinating group meeting availability.
-Users create a group, share the link, enter availability on a 3-week calendar grid
-(actual dates, not generic days), and view overlapping availability across all
+Users create a group, share the link, enter availability on a calendar grid
+(actual dates for one-time groups; generic Sun–Sat days for recurring weekly, bi-weekly
+or monthly groups), and view overlapping availability across all
 participants. Data is stored in Firebase Firestore for real-time shared access.
 Participant sessions are stored in localStorage per group so returning visitors
 see their existing availability for editing rather than a new join form.

@@ -4,11 +4,28 @@ import { useMemo, useState } from "react";
 import { useParams } from "next/navigation";
 import { OverlapGrid } from "@/components/OverlapGrid";
 import { SubmissionCounter } from "@/components/SubmissionCounter";
+import { RecurringInfo } from "@/components/RecurringInfo";
 import { useGroup } from "@/lib/useGroup";
 import { getSession } from "@/lib/session";
-import { computeOverlap } from "@/lib/overlap";
+import { computeOverlap, computeWeeklyOverlap, computeWeekOfMonthTally } from "@/lib/overlap";
 import { removeParticipant, updateParticipant } from "@/lib/storage";
-import { getBrowserTimezone, convertBlocks, formatTimezone } from "@/lib/timezone";
+import {
+  getBrowserTimezone,
+  convertBlocks,
+  formatTimezone,
+  getOffsetDifferenceMinutes,
+} from "@/lib/timezone";
+import { formatWeekOfMonth, getGroupTimezone, isRecurringGroup } from "@/lib/group";
+import {
+  buildDateSections,
+  buildGroupHourRows,
+  buildHourRows,
+  buildWeekdaySections,
+  overlapBlocksToCells,
+  timeBlocksToCells,
+  weeklyBlocksToCells,
+  weeklyOverlapBlocksToCells,
+} from "@/lib/grid";
 import type { TimeBlock } from "@/types";
 
 export default function GroupViewPage() {
@@ -18,18 +35,47 @@ export default function GroupViewPage() {
   const isOwner = !!(session && group && group.ownerId === session.participantId);
   const viewerTimezone = useMemo(() => getBrowserTimezone(), []);
 
-  const overlapBlocks = useMemo(
-    () => (group ? computeOverlap(group.participants, viewerTimezone) : []),
-    [group, viewerTimezone],
+  const recurring = group && isRecurringGroup(group) ? group : null;
+  const groupTimezone = group ? getGroupTimezone(group) : viewerTimezone;
+  const offsetMinutes = useMemo(
+    () => getOffsetDifferenceMinutes(groupTimezone, viewerTimezone),
+    [groupTimezone, viewerTimezone],
   );
 
-  const currentUserBlocks = useMemo(() => {
+  // One-time groups: dated cells converted to the viewer's timezone.
+  // Recurring groups: weekday cells in the group's timezone (stored that way, no conversion).
+  const grid = useMemo(() => {
+    if (!group) return null;
+    if (isRecurringGroup(group)) {
+      return {
+        sections: buildWeekdaySections(),
+        rows: buildGroupHourRows(offsetMinutes),
+        cells: weeklyOverlapBlocksToCells(computeWeeklyOverlap(group.participants)),
+      };
+    }
+    return {
+      sections: buildDateSections(group.startDate, group.endDate),
+      rows: buildHourRows(),
+      cells: overlapBlocksToCells(computeOverlap(group.participants, viewerTimezone)),
+    };
+  }, [group, viewerTimezone, offsetMinutes]);
+
+  const currentUserCells = useMemo(() => {
     if (!group || !session) return undefined;
     const me = group.participants.find((p) => p.id === session.participantId);
     if (!me) return undefined;
+    if (isRecurringGroup(group)) return weeklyBlocksToCells(me.weeklyBlocks ?? []);
     // Convert current user's blocks to viewer timezone for consistent highlighting
-    return me.timezone ? convertBlocks(me.blocks, me.timezone, viewerTimezone) : me.blocks;
+    return timeBlocksToCells(
+      me.timezone ? convertBlocks(me.blocks, me.timezone, viewerTimezone) : me.blocks,
+    );
   }, [group, session, viewerTimezone]);
+
+  const weekTally = useMemo(
+    () =>
+      recurring?.cadence === "monthly" ? computeWeekOfMonthTally(recurring.participants) : null,
+    [recurring],
+  );
 
   // Admin editing state
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -50,7 +96,7 @@ export default function GroupViewPage() {
 
   async function handleSaveEdit() {
     if (!group || !editingId) return;
-    await updateParticipant(group.id, editingId, editBlocks);
+    await updateParticipant(group.id, editingId, { blocks: editBlocks });
     setEditingId(null);
     setEditBlocks([]);
   }
@@ -168,17 +214,51 @@ export default function GroupViewPage() {
             </div>
           )}
 
-          <p className="text-xs text-gray-500 dark:text-gray-400">
-            Times shown in your timezone: {formatTimezone(viewerTimezone)}
-          </p>
+          {recurring ? (
+            <RecurringInfo
+              cadence={recurring.cadence}
+              groupTimezone={groupTimezone}
+              shifted={offsetMinutes !== 0}
+              audience="viewer"
+            />
+          ) : (
+            <p className="text-xs text-gray-500 dark:text-gray-400">
+              Times shown in your timezone: {formatTimezone(viewerTimezone)}
+            </p>
+          )}
 
-          <OverlapGrid
-            startDate={group.startDate}
-            endDate={group.endDate}
-            blocks={overlapBlocks}
-            totalParticipants={group.participants.length}
-            currentUserBlocks={currentUserBlocks}
-          />
+          {weekTally && (
+            <div className="space-y-2">
+              <p className="text-sm font-medium text-gray-600 dark:text-gray-400">
+                Weeks of the month that work:
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {weekTally.map((t) => (
+                  <span
+                    key={String(t.week)}
+                    title={t.participantNames.join(", ")}
+                    className={`rounded-full px-3 py-1 text-sm ${
+                      t.count > 0 && t.count === Math.max(...weekTally.map((w) => w.count))
+                        ? "bg-green-100 dark:bg-green-900 text-green-800 dark:text-green-200 font-semibold"
+                        : "bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300"
+                    }`}
+                  >
+                    {formatWeekOfMonth(t.week)}: {t.count}/{group.participants.length}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {grid && (
+            <OverlapGrid
+              sections={grid.sections}
+              rows={grid.rows}
+              cells={grid.cells}
+              totalParticipants={group.participants.length}
+              currentUserCells={currentUserCells}
+            />
+          )}
         </>
       )}
 

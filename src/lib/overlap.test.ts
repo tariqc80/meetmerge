@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { computeOverlap } from "./overlap";
+import { computeOverlap, computeWeeklyOverlap, computeWeekOfMonthTally } from "./overlap";
 import type { Participant } from "@/types";
 
 describe("computeOverlap", () => {
@@ -112,5 +112,77 @@ describe("computeOverlap", () => {
     expect(result).toHaveLength(1);
     expect(result[0].date).toBe("2026-03-11");
     expect(result[0].hour).toBe(3);
+  });
+});
+
+function recurringParticipant(
+  id: string,
+  name: string,
+  weeklyBlocks: Participant["weeklyBlocks"],
+  weeksOfMonth?: Participant["weeksOfMonth"],
+): Participant {
+  return {
+    id,
+    name,
+    email: `${name.toLowerCase()}@example.com`,
+    timezone: "America/New_York",
+    blocks: [],
+    weeklyBlocks,
+    weeksOfMonth,
+    submittedAt: new Date().toISOString(),
+  };
+}
+
+describe("computeWeeklyOverlap", () => {
+  it("returns empty array for no participants", () => {
+    expect(computeWeeklyOverlap([])).toEqual([]);
+  });
+
+  it("counts overlapping weekday/hour blocks", () => {
+    const result = computeWeeklyOverlap([
+      recurringParticipant("1", "Alice", [
+        { day: 2, hour: 19 },
+        { day: 4, hour: 19 },
+      ]),
+      recurringParticipant("2", "Bob", [{ day: 2, hour: 19 }]),
+    ]);
+
+    const tue7pm = result.find((b) => b.day === 2 && b.hour === 19);
+    const thu7pm = result.find((b) => b.day === 4 && b.hour === 19);
+    expect(tue7pm?.count).toBe(2);
+    expect(tue7pm?.participantNames).toEqual(["Alice", "Bob"]);
+    expect(thu7pm?.count).toBe(1);
+    expect(result).toHaveLength(2);
+  });
+
+  it("does not convert by participant timezone (blocks are in the group timezone)", () => {
+    const tokyo = { ...recurringParticipant("1", "Alice", [{ day: 1, hour: 9 }]) };
+    tokyo.timezone = "Asia/Tokyo";
+    const result = computeWeeklyOverlap([tokyo]);
+    expect(result).toEqual([{ day: 1, hour: 9, count: 1, participantNames: ["Alice"] }]);
+  });
+
+  it("ignores participants without weekly blocks", () => {
+    const legacy = recurringParticipant("1", "Alice", undefined);
+    expect(computeWeeklyOverlap([legacy])).toEqual([]);
+  });
+});
+
+describe("computeWeekOfMonthTally", () => {
+  it("tallies every option, including zero counts", () => {
+    const result = computeWeekOfMonthTally([
+      recurringParticipant("1", "Alice", [], [2, "last"]),
+      recurringParticipant("2", "Bob", [], [2]),
+      recurringParticipant("3", "Cara", []),
+    ]);
+
+    expect(result.map((t) => t.week)).toEqual([1, 2, 3, 4, "last"]);
+    expect(result.find((t) => t.week === 2)).toEqual({
+      week: 2,
+      count: 2,
+      participantNames: ["Alice", "Bob"],
+    });
+    expect(result.find((t) => t.week === "last")?.count).toBe(1);
+    expect(result.find((t) => t.week === 1)?.count).toBe(0);
   });
 });

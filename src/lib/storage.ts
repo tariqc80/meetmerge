@@ -55,17 +55,26 @@ export async function addParticipant(groupId: string, participant: Participant):
   }
 }
 
-/** Update an existing participant's availability blocks. */
+/** The availability fields of a participant that can be updated after joining. */
+export type AvailabilityUpdate = Partial<
+  Pick<Participant, "blocks" | "weeklyBlocks" | "weeksOfMonth">
+>;
+
+/**
+ * Update an existing participant's availability.
+ * Only the fields present in `updates` are changed. Values must not be `undefined`,
+ * since Firestore rejects undefined fields.
+ */
 export async function updateParticipant(
   groupId: string,
   participantId: string,
-  blocks: Participant["blocks"],
+  updates: AvailabilityUpdate,
 ): Promise<void> {
   try {
     const group = await loadGroup(groupId);
     if (!group) return;
     const updated = group.participants.map((p) =>
-      p.id === participantId ? { ...p, blocks, submittedAt: new Date().toISOString() } : p,
+      p.id === participantId ? { ...p, ...updates, submittedAt: new Date().toISOString() } : p,
     );
     await updateDoc(doc(db, COLLECTION, groupId), { participants: updated });
   } catch (err) {
